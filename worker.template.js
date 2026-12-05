@@ -12,7 +12,8 @@
 const INDEX_HTML = /*__INDEX_HTML__*/null;
 
 const DOC_COLLS = new Set(['bildirimler', 'dof', 'risk', 'egitimler', 'kkd', 'dokumanlar', 'iso45001',
-  'duyurular', 'acil', 'yukleniciler', 'kullanicilar', 'ayarlar', 'videoegitim', 'videoilerleme', 'ypersonel']);
+  'duyurular', 'acil', 'yukleniciler', 'kullanicilar', 'ayarlar', 'videoegitim', 'videoilerleme', 'ypersonel',
+  'sinav', 'sinavdenemeleri']);
 const LOG_KINDS = new Set(['audit', 'eposta']);
 // Tamamlanmış İSG form kayıtları: DOC_COLLS dışında; /api/data ile herkese dağıtılmaz, /api/form üzerinden okunur
 const FORM_COLL = 'formkayitlari';
@@ -164,7 +165,8 @@ function canSee(u, coll, d, ekipOf) {
     case 'dof': return d.sorumlu === me || (mgr && !!u.ekip && d.ekip === u.ekip);
     case 'egitimler': return (d.katilimcilar || []).some(k => k && (k.u === me || (mgr && !!u.ekip && ekipOf(k.u) === u.ekip)));
     case 'kkd':
-    case VIDEO_PROG: return d.u === me || (mgr && !!u.ekip && ekipOf(d.u) === u.ekip);
+    case VIDEO_PROG:
+    case EXAM_ATT: return d.u === me || (mgr && !!u.ekip && ekipOf(d.u) === u.ekip);
     case FORM_COLL: return false;   // formVisible() ile, yalnızca /api/form üzerinden
     case YP_COLL: return false;     // yüklenici personeli yalnızca İSG'ye açık
     default: return true;
@@ -297,6 +299,7 @@ async function putDoc(env, u, coll, id, body) {
   if (old && !canSee(u, coll, old, (await userIndex(env)).ekipOf)) deny();
 
   if (coll === VIDEO_PROG) deny('İzleme ilerlemesi yalnızca video oynatıcı üzerinden kaydedilir.');
+  if (coll === EXAM_META || coll === EXAM_ATT) deny('Sınav kayıtları yalnızca sınav ekranından yazılır.');
   const rec = authorize(u, coll, old, data);
   delete rec.id;
   if (coll === VIDEO_COURSE) cleanCourse(rec);
@@ -601,6 +604,152 @@ async function postVideo(env, u, body) {
   return json({ ok: true, id, data: parse(saved.data) });
 }
 
+/* ---------------- video eğitimi sınavı ---------------- */
+// sinav: sınav özeti (soru sayısı, geçme notu, hak); herkese dağıtılır, cevap anahtarı içermez.
+// sinavtanim: sorular ve doğru cevaplar; DOC_COLLS dışındadır, /api/data ile hiç dağıtılmaz, yalnızca İSG'ye /api/sinav/<eğitim>/tanim ile verilir.
+// sinavdenemeleri: kullanıcı başına sınav geçmişi (id "<eğitim>:<kullanıcı>"); yalnızca /api/sinav uçlarıyla yazılır.
+// Kurallar: 100 üzerinden 60 ile geçilir; ilk sınav + en fazla 2 ek hak (toplam 3 deneme). Üçünde de kalan kullanıcının
+// video ilerlemesi sıfırlanır ve eğitim baştan tekrarlanır (tur +1); eski denemeler kayıtta kalır.
+// Puan ve geçme kararı tamsayı oranıyla verilir (yuvarlama nedeniyle geçti/kaldı değişmez).
+const EXAM_META = 'sinav', EXAM_KEY = 'sinavtanim', EXAM_ATT = 'sinavdenemeleri';
+const EXAM_PASS = 60, EXAM_TRIES = 3;
+const examKey = (egitim, user) => `${egitim}:${user}`;
+
+async function docGet(env, coll, id) {
+  const r = await env.DB.prepare('SELECT data FROM docs WHERE coll = ?1 AND id = ?2 AND deleted = 0').bind(coll, id).first();
+  return r ? parse(r.data) : null;
+}
+function docUpsert(env, coll, id, rec, by) {
+  return env.DB.prepare(
+    `INSERT INTO docs (coll, id, data, deleted, updated_at, updated_by) VALUES (?1, ?2, ?3, 0, ?4, ?5)
+     ON CONFLICT (coll, id) DO UPDATE SET data = excluded.data, deleted = 0, updated_at = excluded.updated_at, updated_by = excluded.updated_by`
+  ).bind(coll, id, JSON.stringify(rec), Date.now(), by);
+}
+function shuffled(list) {
+  const a = [...list], r = new Uint32Array(a.length);
+  crypto.getRandomValues(r);
+  for (let i = a.length - 1; i > 0; i--) { const j = r[i] % (i + 1); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+function cleanExam(body) {
+  const list = Array.isArray(body && body.sorular) ? body.sorular : [];
+  if (!list.length) throw new HttpError(400, 'En az bir soru gerekli.');
+  if (list.length > 100) throw new HttpError(400, 'En fazla 100 soru girilebilir.');
+  const seen = new Set();
+  return list.map((q, i) => {
+    let id = str(q && q.id, 60);
+    if (!VID_ID_RE.test(id) || seen.has(id)) id = 's' + crypto.randomUUID().slice(0, 8);
+    seen.add(id);
+    const metin = str(q && q.metin, 1000).trim();
+    const sec = (Array.isArray(q && q.secenekler) ? q.secenekler : []).map(x => str(x, 500).trim());
+    if (!metin) throw new HttpError(400, `${i + 1}. soru: soru metni gerekli.`);
+    if (sec.length < 2 || sec.length > 6 || sec.some(x => !x)) throw new HttpError(400, `${i + 1}. soru: 2 ile 6 arasında, boş olmayan seçenek gerekli.`);
+    const dogru = q && q.dogru;
+    if (!Number.isInteger(dogru) || dogru < 0 || dogru >= sec.length) throw new HttpError(400, `${i + 1}. soru: doğru cevabı işaretleyin.`);
+    return { id, metin, secenekler: sec, dogru };
+  });
+}
+
+async function putExam(env, u, egitim, body) {
+  if (u.rol !== 'isg') deny('Sınavı yalnızca İSG departmanı düzenleyebilir.');
+  const course = await docGet(env, VIDEO_COURSE, egitim);
+  if (!course) throw new HttpError(404, 'Eğitim bulunamadı.');
+  const sorular = cleanExam(body), ts = new Date().toISOString();
+  await env.DB.batch([
+    docUpsert(env, EXAM_KEY, egitim, { egitim, sorular, guncelleme: ts, guncelleyen: u.username }, u.eposta),
+    docUpsert(env, EXAM_META, egitim, { egitim, soru: sorular.length, gecme: EXAM_PASS, hak: EXAM_TRIES, guncelleme: ts, guncelleyen: u.username }, u.eposta),
+  ]);
+  await writeAudit(env, { u: u.username, islem: 'Sınav güncellendi', coll: EXAM_META, kayit: egitim, detay: str(`${course.ad}: ${sorular.length} soru`, 160) });
+  return json({ ok: true, soru: sorular.length });
+}
+async function getExamDef(env, u, egitim) {
+  if (u.rol !== 'isg') deny('Cevap anahtarını yalnızca İSG departmanı görebilir.');
+  const key = await docGet(env, EXAM_KEY, egitim);
+  return json({ ok: true, sorular: key ? key.sorular : [] });
+}
+async function deleteExam(env, u, egitim) {
+  if (u.rol !== 'isg') deny('Sınavı yalnızca İSG departmanı silebilir.');
+  const r = await env.DB.prepare('UPDATE docs SET deleted = 1, updated_at = ?1, updated_by = ?2 WHERE coll IN (?3, ?4) AND id = ?5 AND deleted = 0')
+    .bind(Date.now(), u.eposta, EXAM_META, EXAM_KEY, egitim).run();
+  if (!r.meta.changes) throw new HttpError(404, 'Sınav bulunamadı.');
+  await writeAudit(env, { u: u.username, islem: 'Sınav silindi', coll: EXAM_META, kayit: egitim, detay: str(egitim, 160) });
+  return json({ ok: true });
+}
+
+async function startExam(env, u, egitim) {
+  const course = await docGet(env, VIDEO_COURSE, egitim);
+  if (!course) throw new HttpError(404, 'Eğitim bulunamadı.');
+  const key = await docGet(env, EXAM_KEY, egitim);
+  if (!key) throw new HttpError(404, 'Bu eğitim için sınav tanımlı değil.');
+  const id = examKey(egitim, u.username);
+  const prog = await docGet(env, VIDEO_PROG, id);
+  const vids = Array.isArray(course.videolar) ? course.videolar : [];
+  if (!vids.length || vids.some(v => !(prog && prog.tamam && prog.tamam[v.id]))) throw new HttpError(409, 'Sınava girmek için önce eğitimdeki tüm videoları tamamlayın.');
+  const rec = (await docGet(env, EXAM_ATT, id)) || { u: u.username, egitim, tur: 1, denemeler: [], aktif: null, durum: 'bekliyor', sertifika: null };
+  if (rec.durum === 'gecti') throw new HttpError(409, 'Bu sınavı zaten geçtiniz.');
+  rec.ekip = u.ekip || '';
+  if (!rec.aktif) {
+    const used = rec.denemeler.filter(d => d.tur === rec.tur).length;
+    if (used >= EXAM_TRIES) throw new HttpError(409, 'Sınav hakkınız doldu.');
+    rec.aktif = { tur: rec.tur, no: used + 1, baslama: new Date().toISOString(), sira: shuffled(key.sorular.map(q => q.id)) };
+    await docUpsert(env, EXAM_ATT, id, rec, u.eposta).run();
+    await writeAudit(env, { u: u.username, islem: 'Sınav başladı', coll: EXAM_ATT, kayit: id, detay: str(`${course.ad}: ${rec.aktif.no}. deneme`, 160) });
+  }
+  const byId = new Map(key.sorular.map(q => [q.id, q]));
+  const sorular = rec.aktif.sira.map(s => byId.get(s)).filter(Boolean).map(q => ({ id: q.id, metin: q.metin, secenekler: q.secenekler }));
+  return json({ ok: true, id, deneme: rec.aktif.no, hak: EXAM_TRIES, gecme: EXAM_PASS, sorular, data: rec });
+}
+
+async function submitExam(env, u, egitim, body) {
+  const id = examKey(egitim, u.username);
+  const rec = await docGet(env, EXAM_ATT, id);
+  if (!rec || !rec.aktif) throw new HttpError(409, 'Açık bir sınavınız yok. Sınavı yeniden başlatın.');
+  const course = await docGet(env, VIDEO_COURSE, egitim), key = await docGet(env, EXAM_KEY, egitim);
+  if (!course || !key) throw new HttpError(404, 'Sınav bulunamadı.');
+  const cev = body && body.cevaplar && typeof body.cevaplar === 'object' ? body.cevaplar : {};
+  const byId = new Map(key.sorular.map(q => [q.id, q]));
+  const qs = rec.aktif.sira.map(s => byId.get(s)).filter(Boolean);
+  if (!qs.length) throw new HttpError(409, 'Sınav soruları bulunamadı.');
+  const dogru = qs.filter(q => Number.isInteger(cev[q.id]) && cev[q.id] === q.dogru).length, toplam = qs.length;
+  const puan = Math.round(dogru * 1000 / toplam) / 10, gecti = dogru * 100 >= EXAM_PASS * toplam;
+  const ts = new Date().toISOString();
+  const deneme = { tur: rec.aktif.tur, no: rec.aktif.no, baslama: rec.aktif.baslama, bitis: ts, dogru, toplam, puan, gecti };
+  rec.denemeler = [...rec.denemeler, deneme];
+  rec.aktif = null;
+  rec.ekip = u.ekip || '';
+  const kullanilan = rec.denemeler.filter(d => d.tur === deneme.tur).length;
+  const tekrar = !gecti && kullanilan >= EXAM_TRIES;
+  rec.durum = gecti ? 'gecti' : tekrar ? 'tekrar' : 'bekliyor';
+  if (tekrar) rec.tur = deneme.tur + 1;
+
+  let saved = rec, ilerleme = null;
+  if (gecti) {
+    rec.sertifika = { no: '', tarih: ts, puan, tur: deneme.tur, deneme: deneme.no };
+    const pre = `SRT-${trDate().slice(0, 4)}-`;
+    // Sertifika numarası tek komutta üretilir (eşzamanlı iki geçişte aynı numara çıkmasın)
+    const row = await env.DB.prepare(
+      `INSERT INTO docs (coll, id, data, deleted, updated_at, updated_by)
+       VALUES (?1, ?2, json_set(?3, '$.sertifika.no', ?4 || printf('%04d', 1 + COALESCE((
+         SELECT MAX(CAST(substr(json_extract(data, '$.sertifika.no'), ?5) AS INTEGER)) FROM docs
+         WHERE coll = ?1 AND json_extract(data, '$.sertifika.no') LIKE ?4 || '%'), 0))), 0, ?6, ?7)
+       ON CONFLICT (coll, id) DO UPDATE SET data = excluded.data, deleted = 0, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+       RETURNING data`
+    ).bind(EXAM_ATT, id, JSON.stringify(rec), pre, pre.length + 1, Date.now(), u.eposta).first();
+    saved = parse(row.data);
+  } else if (tekrar) {
+    // Eğitim tekrarı: deneme kaydı ve video ilerlemesinin sıfırlanması birlikte yazılır
+    const old = (await docGet(env, VIDEO_PROG, id)) || {};
+    ilerleme = { u: u.username, ekip: u.ekip || '', egitim, tamam: {}, aktif: null, baslama: '', bitis: '', guncelleme: ts, tekrar: (old.tekrar || 0) + 1 };
+    await env.DB.batch([docUpsert(env, EXAM_ATT, id, rec, u.eposta), docUpsert(env, VIDEO_PROG, id, ilerleme, u.eposta)]);
+  } else {
+    await docUpsert(env, EXAM_ATT, id, rec, u.eposta).run();
+  }
+  await writeAudit(env, { u: u.username, islem: gecti ? 'Sınav geçildi' : 'Sınavdan kalındı', coll: EXAM_ATT, kayit: id,
+    detay: str(`${course.ad}: ${puan} puan, ${deneme.no}. deneme${gecti ? ', ' + saved.sertifika.no : ''}`, 160) });
+  if (tekrar) await writeAudit(env, { u: u.username, islem: 'Eğitim tekrarı', coll: VIDEO_PROG, kayit: id, detay: str(`${course.ad}: ${EXAM_TRIES} hakta da kalındı`, 160) });
+  return json({ ok: true, id, sonuc: { ...deneme, kalanHak: tekrar || gecti ? 0 : EXAM_TRIES - kullanilan, tekrar, sertifika: gecti ? saved.sertifika.no : '' }, data: saved, ...(ilerleme ? { ilerleme } : {}) });
+}
+
 async function postLog(env, u, kind, body) {
   const e = (body && body.entry) || {};
   const ts = new Date().toISOString();
@@ -837,6 +986,15 @@ async function handleApi(req, env, url) {
   if (p[1] === 'gate' && p.length === 2 && req.method === 'GET') return listGate(env, u, url);
   if (p[1] === 'ypdurum' && p.length === 2 && req.method === 'GET') return ypDurum(env, u);
   if (p[1] === 'video' && p.length === 2 && req.method === 'POST') return postVideo(env, u, await readBody(req));
+  if (p[1] === 'sinav' && p.length >= 3) {
+    const eg = p[2];
+    if (!/^[\p{L}\p{N}_.:@-]{1,80}$/u.test(eg)) return fail(400, 'Geçersiz eğitim kimliği.');
+    if (p.length === 3 && req.method === 'PUT') return putExam(env, u, eg, await readBody(req));
+    if (p.length === 3 && req.method === 'DELETE') return deleteExam(env, u, eg);
+    if (p.length === 4 && p[3] === 'tanim' && req.method === 'GET') return getExamDef(env, u, eg);
+    if (p.length === 4 && p[3] === 'baslat' && req.method === 'POST') return startExam(env, u, eg);
+    if (p.length === 4 && p[3] === 'gonder' && req.method === 'POST') return submitExam(env, u, eg, await readBody(req));
+  }
   if (p[1] === 'log' && p.length === 3 && req.method === 'POST') {
     if (!LOG_KINDS.has(p[2])) return fail(404, 'Bilinmeyen kayıt türü.');
     return postLog(env, u, p[2], await readBody(req));
