@@ -478,6 +478,7 @@ input[type=url]{width:100%;min-height:34px;border:1px solid var(--line);border-r
 .vlist li>a:hover{background:var(--hover)}
 .vlist li.cur{background:var(--surface2);box-shadow:inset 3px 0 0 var(--orange)}
 .vlist .lock{opacity:.55}
+.vbl{margin:10px 0;border:1px solid var(--line);border-radius:var(--r-s)}.vbl summary{padding:10px 16px;font-weight:600;cursor:pointer}.vbl .vlist{margin:0}
 .vnum{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:700;background:var(--surface2);color:var(--muted)}
 .vnum.ok{background:var(--accent);color:var(--accent-ink)}
 .vedit{list-style:none;margin:0 0 10px;padding:0}
@@ -1216,6 +1217,8 @@ const vCourses=()=>[...S.data.videoegitim].sort((a,b)=>(+a.sira||0)-(+b.sira||0)
 const vProg=(eg,un=S.user.username)=>S.data.videoilerleme.find(p=>p.egitim===eg&&p.u===un)||null;
 const vHref=(eg,v)=>`#/video/${encodeURIComponent(eg)}${v?'/'+encodeURIComponent(v):''}`;
 const hItem=v=>!!v?.dosya;
+// Bölüm adı: "Bölüm 1: Elektrik nedir?". Başlığa elle yazılmış "Bölüm 1" öneki yinelenmez
+const vBolum=(v,j)=>{const b=String(v?.baslik||'').replace(/^bölüm\s*\d+\s*[:.)–-]*\s*/i,'');return `Bölüm ${j+1}${b?': '+b:''}`;};
 const isHtml=c=>{const vs=c?.videolar||[];return !!vs.length&&vs.every(hItem);};
 const vTur=c=>{const vs=c.videolar||[],h=vs.filter(hItem).length;return !h?'Video':h===vs.length?'Etkileşimli':'Karma';};
 // Etkileşimli bölümün ilerlemesi; tek dosyalık eski kayıtlarda alanlar üst düzeydedir
@@ -1289,13 +1292,14 @@ VIEWS.video=()=>{
   return `${ph('Video eğitimler','Bölümleri sırayla tamamlayın. Videolarda ileri sarma kapalıdır; bir bölüm bitince sonraki açılır.',isRole('isg')?`<button class="btn pri" data-a="newvideo">${ic('plus')}Eğitim ekle</button>`:'')}${tabs}
   ${cs.length?`<div class="cardgrid">${cs.map(vCard).join('')}</div>`:`<div class="empty">${isRole('isg')?'Henüz video eğitim eklenmedi. "Eğitim ekle" ile ilk eğitimi oluşturun.':'Henüz yayında video eğitim yok.'}</div>`}`;
 };
-function vCard(c){const s=vStat(c,vProg(c.id));const sx=sCard(c);const vs=c.videolar||[],total=vs.reduce((a,v)=>a+(+v.sure||0),0);const h=isHtml(c),nv=vs.filter(v=>!hItem(v)).length,nh=vs.length-nv;
-  const isg=isRole('isg'),eksik=isg&&S.api&&!sMeta(c.id);const say=[nv?`${nv} video`:'',nh?`${nh} etkileşimli bölüm`:''].filter(Boolean).join(', ')||'Bölüm yok';
+function vCard(c){const s=vStat(c,vProg(c.id));const sx=sCard(c);const vs=c.videolar||[],total=vs.reduce((a,v)=>a+(+v.sure||0),0);const h=isHtml(c),nv=vs.filter(v=>!hItem(v)).length;
+  const isg=isRole('isg'),eksik=isg&&S.api&&!sMeta(c.id);const say=vs.length?`${vs.length} bölüm`:'Bölüm yok';
+  const pr=vProg(c.id),done=v=>!!pr?.tamam?.[v.id];
   const lbl=s.durum==='Tamamlandı'?(h?'Tekrar aç':'Tekrar izle'):s.durum==='Başlamadı'?'Başla':'Devam et';
   return `<article class="card"><div class="meta">${say}${total?`, ${fmtSure(total)}`:''} ${c.taslak?badge('Taslak'):s.top?badge(s.durum):''}${eksik&&!c.taslak?' '+badge('Sınav eksik'):''}</div><h4>${esc(c.ad)}</h4>
   <div class="hint">Destekleyici eğitim${c.konu?` · ${esc(konuTxt(c.konu))}`:''}${c.surum?` · Sürüm ${esc(c.surum)}`:''}</div>
-  ${c.aciklama?`<p style="color:var(--muted);white-space:pre-wrap">${esc(c.aciklama)}</p>`:''}${s.top?`<div style="margin-top:10px">${prog(s.yuzde)}</div>`:''}
-  ${c.taslak?`<div class="note warn">${s.top?'Sınav eklenene kadar bu eğitimi çalışanlar görmez.':'Yayınlamak için önce bölüm, sonra sınav ekleyin.'}</div>`:eksik?'<div class="note warn">Bu eğitimin sınavı yok. Çalışanlar eğitimi görmeye devam ediyor; sınav zorunlu olduğu için ekleyin.</div>':''}${sx.txt}<div class="btns" style="margin-top:12px">${s.top?`<a class="btn pri" href="${vHref(c.id)}">${ic('play')}${lbl}</a>`:'<span class="hint">Bu eğitime henüz bölüm eklenmedi.</span>'}${sx.btn}${isRole('isg')?`<button class="btn" data-a="editvideo" data-id="${esc(c.id)}">${ic('edit')}Düzenle</button>`:''}${isRole('isg')&&S.api&&nv?`<button class="btn" data-a="editnokta" data-id="${esc(c.id)}">${ic('play')}Etkileşim noktaları${vNk(c,null).top?` (${vNk(c,null).top})`:''}</button>`:''}${isRole('isg')&&S.api&&s.top?`<button class="btn" data-a="editsinav" data-id="${esc(c.id)}">${ic('check')}${sMeta(c.id)?'Sınavı düzenle':'Sınav ekle'}</button>`:''}</div></article>`;}
+  ${c.aciklama?`<p style="color:var(--muted);white-space:pre-wrap">${esc(c.aciklama)}</p>`:''}${s.top?`<div style="margin-top:10px">${prog(s.yuzde)}</div><details class="vbl" ${s.top<=6?'open':''}><summary>Bölümler</summary><ol class="list vlist">${vListHtml({c,vs,i:-1,done,unlocked:i=>vs.slice(0,i).every(done)})}</ol></details>`:''}
+  ${c.taslak?`<div class="note warn">${s.top?'Sınav eklenene kadar bu eğitimi çalışanlar görmez.':'Yayınlamak için önce bölüm, sonra sınav ekleyin.'}</div>`:eksik?'<div class="note warn">Bu eğitimin sınavı yok. Çalışanlar eğitimi görmeye devam ediyor; sınav zorunlu olduğu için ekleyin.</div>':''}${sx.txt}<div class="btns" style="margin-top:12px">${s.top?`<a class="btn pri" href="${vHref(c.id)}">${ic('play')}${lbl}</a>`:'<span class="hint">Bu eğitime henüz bölüm eklenmedi.</span>'}${sx.btn}${isRole('isg')?`<button class="btn" data-a="addbolum" data-id="${esc(c.id)}">${ic('plus')}Bölüm ekle</button><button class="btn" data-a="editvideo" data-id="${esc(c.id)}">${ic('edit')}Düzenle</button>`:''}${isRole('isg')&&S.api&&nv?`<button class="btn" data-a="editnokta" data-id="${esc(c.id)}">${ic('play')}Etkileşim noktaları${vNk(c,null).top?` (${vNk(c,null).top})`:''}</button>`:''}${isRole('isg')&&S.api&&s.top?`<button class="btn" data-a="editsinav" data-id="${esc(c.id)}">${ic('check')}${sMeta(c.id)?'Sınavı düzenle':'Sınav ekle'}</button>`:''}</div></article>`;}
 
 /* İzleme raporu: kapsamdaki her kullanıcı × her eğitim (hiç başlamayanlar dahil) */
 function vReportRows(){const f=F('videoRapor');const q=trLower(f.q||'').trim();
@@ -1322,12 +1326,12 @@ function vPlayerView(){const r=vResolve();const back=`<a class="btn" href="#/vid
   const v=r.vs[r.i],last=r.i===r.vs.length-1;
   return `${ph(esc(r.c.ad),`${r.i+1} / ${r.vs.length}. bölüm`,back)}
   <div class="cols"><section class="panel c8"><div class="vbox">${ytId(v.url)?`<div id="vplayer" class="ytph" data-yt="${esc(ytId(v.url))}"></div>`:`<video id="vplayer" controls playsinline preload="metadata" controlslist="nodownload noplaybackrate noremoteplayback" disablepictureinpicture disableremoteplayback src="${esc(v.url)}"></video>`}</div>
-   <div class="pb" style="padding-top:14px"><h2 style="margin:0 0 4px;font-size:17px">${esc(v.baslik)}</h2>${v.aciklama?`<p style="margin:0 0 10px;color:var(--muted);white-space:pre-wrap">${esc(v.aciklama)}</p>`:''}
+   <div class="pb" style="padding-top:14px"><h2 style="margin:0 0 4px;font-size:17px">${esc(vBolum(v,r.i))}</h2>${v.aciklama?`<p style="margin:0 0 10px;color:var(--muted);white-space:pre-wrap">${esc(v.aciklama)}</p>`:''}
    <div class="vtime" id="vTime"></div><div id="vStatus" class="note info" role="status"></div>
    <div class="vnav"><button class="btn" data-a="vprev" ${r.i?'':'disabled'}>Önceki bölüm</button><span class="grow"></span><button class="btn pri" id="vNext" data-a="vnext" disabled>${last?'Eğitimi bitir':'İleri'}</button></div></div></section>
    <section class="panel c4"><h3>Bölümler</h3><ol class="list vlist" id="vList">${vListHtml(r)}</ol></section></div>`;}
 function vListHtml(r){return r.vs.map((v,j)=>{const d=r.done(v),u=r.unlocked(j),cur=j===r.i;
-  const inner=`<span class="vnum ${d?'ok':''}" aria-hidden="true">${d?'✓':j+1}</span><span class="m"><b>${esc(v.baslik)}</b><small>${hItem(v)?'Etkileşimli, ':'Video, '}${v.sure?fmtSure(v.sure)+', ':''}${d?'Tamamlandı':cur?'Şu an açık':u?'Sıradaki':'Kilitli: önceki bölümü tamamlayın'}</small></span>`;
+  const inner=`<span class="vnum ${d?'ok':''}" aria-hidden="true">${d?'✓':j+1}</span><span class="m"><b>${esc(vBolum(v,j))}</b><small>${hItem(v)?'Etkileşimli, ':'Video, '}${v.sure?fmtSure(v.sure)+', ':''}${d?'Tamamlandı':cur?'Şu an açık':u?'Sıradaki':'Kilitli: önceki bölümü tamamlayın'}</small></span>`;
   return `<li${cur?' class="cur" aria-current="true"':''}>${u&&!cur?`<a href="${vHref(r.c.id,v.id)}">${inner}</a>`:`<div class="${u?'':'lock'}">${inner}</div>`}</li>`;}).join('');}
 function mountVideo(){const r=vResolve();let el=$('#vplayer');if(!r||r.i<0||!el)return;const v=r.vs[r.i];
   if(S.ui.vVid!==v.id){S.ui.vVid=v.id;history.replaceState(null,'',vHref(r.c.id,v.id));}
@@ -1400,7 +1404,7 @@ function hPlayerView(r,back){const it=r.vs[r.i],tek=r.vs.length===1;const ok=hVa
   return `${ph(esc(r.c.ad),tek?`Etkileşimli eğitim${it.sure?`, yaklaşık ${fmtSure(it.sure)}`:''}`:`${r.i+1} / ${r.vs.length}. bölüm`,back)}
   <section class="panel"><div class="hbox">${ok?`<iframe id="vplayer" src="${esc(it.dosya)}" title="${esc(it.baslik||r.c.ad)}" sandbox="allow-scripts" allow="fullscreen; autoplay" allowfullscreen referrerpolicy="same-origin"></iframe>`:'<div id="vplayer" class="empty" style="color:#fff">Eğitim dosyası geçersiz. İSG departmanına bildirin.</div>'}</div>
    <div class="hrot note warn" role="note">Eğitimi rahat izlemek için telefonunuzu yan çevirin.</div>
-   <div class="pb" style="padding-top:14px">${tek?'':`<h2 style="margin:0 0 4px;font-size:17px">${esc(it.baslik)}</h2>${it.aciklama?`<p style="margin:0 0 10px;color:var(--muted);white-space:pre-wrap">${esc(it.aciklama)}</p>`:''}`}<div class="vtime" id="vTime"></div><div id="vStatus" class="note info" role="status"></div><div class="vnav" id="hNav"></div></div></section>
+   <div class="pb" style="padding-top:14px">${tek?'':`<h2 style="margin:0 0 4px;font-size:17px">${esc(vBolum(it,r.i))}</h2>${it.aciklama?`<p style="margin:0 0 10px;color:var(--muted);white-space:pre-wrap">${esc(it.aciklama)}</p>`:''}`}<div class="vtime" id="vTime"></div><div id="vStatus" class="note info" role="status"></div><div class="vnav" id="hNav"></div></div></section>
   ${tek?'':`<section class="panel" style="margin-top:16px"><h3>Bölümler</h3><ol class="list vlist" id="vList">${vListHtml(r)}</ol></section>`}`;}
 function mountHtml(r){const f=$('#vplayer');if(!f||f.tagName!=='IFRAME')return;const it=r.vs[r.i];
   const st={c:r.c,it,i:r.i,f,sid:newId('o'),done:r.done(it),started:false,chain:Promise.resolve(),entered:false};S.hp=st;hUi();}
@@ -1651,23 +1655,23 @@ function oReport(){const page='oturumRapor';const rows=oReportRows();S.ui.cur={p
 function vProbe(url){if(ytId(url))return ytDur(ytId(url));return new Promise(res=>{const v=document.createElement('video');v.preload='metadata';v.muted=true;let ok=false;
   const fin=x=>{if(ok)return;ok=true;clearTimeout(tm);v.removeAttribute('src');try{v.load();}catch(e){}res(x);};
   const tm=setTimeout(()=>fin(0),15000);v.onloadedmetadata=()=>fin(isFinite(v.duration)?Math.round(v.duration):0);v.onerror=()=>fin(0);v.src=url;});}
-function openVideoForm(rec){
+function openVideoForm(rec,ekle){
   const blank=html=>html?{id:newId('h'),baslik:'',dosya:'',sureTxt:'',aciklama:'',html:true}:{id:newId('v'),baslik:'',url:'',sureTxt:'',aciklama:'',html:false};
   let vids=(rec?.videolar||[]).map(v=>({...v,html:hItem(v),sureTxt:v.sure?fmtSure(v.sure):''}));
   const host=document.createElement('div');host.id='modalHost';
   host.innerHTML=`<div class="modal-bg"></div><div class="modal" role="dialog" aria-modal="true" aria-labelledby="mTitle"><form novalidate><div class="dh"><h2 id="mTitle" style="flex:1">${rec?'Eğitimi düzenle':'Eğitim ekle'}</h2><button type="button" class="sbtn" style="color:var(--text)" data-a="closeModal" aria-label="Kapat">${ic('x')}</button></div>
-  <div class="db">${rec?'':'<div class="note info">Eğitim önce taslak olarak kaydedilir. Sınavını eklediğinizde yayına girer ve çalışanlara görünür.</div>'}<div class="fgrid">${fieldHtml({k:'ad',t:'Eğitim adı',req:true,wide:true},rec?.ad)}${fieldHtml({k:'konu',t:'Konu (Yönetmelik Ek-1)',type:'select',req:true,wide:true,options:EK1.map(x=>({v:x[0],t:konuTxt(x[0])}))},rec?.konu)}${fieldHtml({k:'hazirlayan',t:'İçeriği hazırlayan',req:true,ph:'Ad soyad, unvan',help:'Katılım belgesinde görünür.'},rec?.hazirlayan)}${fieldHtml({k:'surum',t:'İçerik sürümü',req:true,help:'İçerik değişince artırın (ör. 1.1).'},rec?rec.surum:'1.0')}${fieldHtml({k:'aciklama',t:'Açıklama',type:'textarea',rows:2,wide:true},rec?.aciklama)}${fieldHtml({k:'sira',t:'Listeleme sırası',type:'number',min:0,help:'Küçük sayı listede önce gösterilir.'},rec?.sira??'')}</div>
-  <div class="sec">Bölümler (tamamlanma sırasıyla)</div>
+  <div class="db">${rec?'':'<div class="note info">Eğitim önce taslak olarak kaydedilir. Sınavını eklediğinizde yayına girer ve çalışanlara görünür.</div>'}<div class="fgrid">${fieldHtml({k:'ad',t:'Eğitim adı (konu başlığı)',req:true,wide:true,ph:'ör. Elektrik Riski Eğitimi'},rec?.ad)}${fieldHtml({k:'konu',t:'Konu (Yönetmelik Ek-1)',type:'select',req:true,wide:true,options:EK1.map(x=>({v:x[0],t:konuTxt(x[0])}))},rec?.konu)}${fieldHtml({k:'hazirlayan',t:'İçeriği hazırlayan',req:true,ph:'Ad soyad, unvan',help:'Katılım belgesinde görünür.'},rec?.hazirlayan)}${fieldHtml({k:'surum',t:'İçerik sürümü',req:true,help:'İçerik değişince artırın (ör. 1.1).'},rec?rec.surum:'1.0')}${fieldHtml({k:'aciklama',t:'Açıklama',type:'textarea',rows:2,wide:true},rec?.aciklama)}${fieldHtml({k:'sira',t:'Listeleme sırası',type:'number',min:0,help:'Küçük sayı listede önce gösterilir.'},rec?.sira??'')}</div>
+  <div class="sec">Bölümler (tamamlanma sırasıyla)</div>${rec&&!rec.taslak&&S.api?'<div class="note warn">Bu eğitim yayında. Yeni bölüm eklerseniz eğitimi bitirmiş çalışanlarda "Devam Ediyor" görünür ve yeni bölümü de tamamlamaları beklenir; geçtikleri sınav ve belgeleri geçerli kalır. Yeni bölümle ilgili soruları sınava ayrıca ekleyin.</div>':''}
   <div class="note info"><b>Video:</b> MP4 dosyası yükleyin ya da YouTube bağlantısı girin ("Liste dışı" veya "Herkese açık", gömülmeye izinli). Süre otomatik okunur. <b>Etkileşimli bölüm:</b> .html dosyası yükleyin; süreyi elle girin. Dosya başına sınır 95 MB'tır. Yüklenen dosyaları yalnızca portala giriş yapanlar açabilir.</div>
-  <ol class="vedit" id="vEdit"></ol><div class="btns"><button type="button" class="btn" data-v="addv">${ic('plus')}Video ekle</button><button type="button" class="btn" data-v="addh">${ic('plus')}Etkileşimli bölüm ekle</button></div>
+  <ol class="vedit" id="vEdit"></ol><div class="btns"><button type="button" class="btn" data-v="addv">${ic('plus')}Video bölümü ekle</button><button type="button" class="btn" data-v="addh">${ic('plus')}Etkileşimli bölüm ekle</button></div>
   <div id="mErr" class="hint" style="color:var(--danger);margin-top:10px" role="alert"></div></div>
   <div class="df"><button class="btn pri" type="submit">Kaydet</button><button class="btn" type="button" data-a="closeModal">Vazgeç</button>${rec?`<span class="grow" style="flex:1"></span><button class="btn danger" type="button" data-v="del">${ic('trash')}Eğitimi sil</button>`:''}</div></form></div>`;
   $('#modalHost')?.remove();$('#overlay').appendChild(host);const form=host.querySelector('form'),list=host.querySelector('#vEdit'),err=host.querySelector('#mErr');
   const sync=()=>list.querySelectorAll('li').forEach((li,i)=>li.querySelectorAll('[data-k]').forEach(inp=>{vids[i][inp.dataset.k]=inp.value.trim();}));
   const star='<span class="req" aria-hidden="true">*</span>';
-  const draw=()=>{list.innerHTML=vids.map((v,i)=>`<li><div class="vhead"><span class="vnum">${i+1}</span><b style="flex:1">${v.html?'Etkileşimli bölüm':'Video'}</b>
+  const draw=()=>{list.innerHTML=vids.map((v,i)=>`<li><div class="vhead"><span class="vnum">${i+1}</span><b style="flex:1">Bölüm ${i+1} <small class="hint">${v.html?'Etkileşimli (HTML)':'Video'}</small></b>
     <button type="button" class="btn sm" data-v="up" data-i="${i}" ${i?'':'disabled'} aria-label="${i+1}. bölümü yukarı taşı">↑</button><button type="button" class="btn sm" data-v="down" data-i="${i}" ${i<vids.length-1?'':'disabled'} aria-label="${i+1}. bölümü aşağı taşı">↓</button><button type="button" class="btn sm" data-v="rm" data-i="${i}">${ic('trash')}Kaldır</button></div>
-    <div class="fgrid"><div class="fld wide"><label for="vb-${i}">Başlık ${star}</label><input id="vb-${i}" data-k="baslik" value="${esc(v.baslik)}"></div>
+    <div class="fgrid"><div class="fld wide"><label for="vb-${i}">Bölüm başlığı ${star}</label><input id="vb-${i}" data-k="baslik" value="${esc(v.baslik)}" placeholder="ör. Elektrik nedir?"></div>
     <div class="fld wide">${v.yuk!=null?`<label>${v.html?'HTML dosyası':'Video'}</label><div role="status">${esc(v.yukAd)} yükleniyor: <b id="vy-${i}">%${v.yuk}</b></div>`
       :upPath(v.html?v.dosya:v.url,v.html?'html':'mp4')?`<label>${v.html?'HTML dosyası':'Video dosyası'}</label><div class="kact"><span>✓ <b>${esc(v.dosyaAd||'Yüklenen dosya')}</b></span><button type="button" class="btn sm" data-v="pick" data-i="${i}">Dosyayı değiştir</button><button type="button" class="btn sm" data-v="unpick" data-i="${i}">${v.html?'Yol gir':'Bağlantı gir'}</button></div>`
       :`<label for="vu-${i}">${v.html?'HTML dosyası':'Video'} ${star}</label>${S.api?`<div class="kact" style="margin-bottom:6px"><button type="button" class="btn sm" data-v="pick" data-i="${i}">${ic('plus')}${v.html?'HTML dosyası yükle':'MP4 yükle'}</button><small class="hint">${v.html?'ya da /egitimler/ klasöründeki dosyanın yolu:':'ya da bağlantı:'}</small></div>`:''}${v.html?`<input id="vu-${i}" data-k="dosya" value="${esc(v.dosya)}" placeholder="/egitimler/elektrik-riski-bolum1.html" spellcheck="false" autocomplete="off">`:`<input id="vu-${i}" type="url" data-k="url" value="${esc(v.url)}" placeholder="https://www.youtube.com/watch?v=…">`}`}</div>
@@ -1699,7 +1703,7 @@ function openVideoForm(rec){
     else if(b.dataset.v==='up'&&i>0){[vids[i-1],vids[i]]=[vids[i],vids[i-1]];draw();}
     else if(b.dataset.v==='down'&&i<vids.length-1){[vids[i+1],vids[i]]=[vids[i],vids[i+1]];draw();}
     else if(b.dataset.v==='del'){closeModal();confirmDel('videoegitim',rec.id);}});
-  setTimeout(()=>form.elements.ad?.focus(),30);
+  setTimeout(()=>{const b=ekle&&host.querySelector('[data-v=addv]');if(b){b.scrollIntoView({block:'center'});b.focus();}else form.elements.ad?.focus();},30);
   form.addEventListener('submit',async e=>{e.preventDefault();sync();err.textContent='';
     const val=k=>form.elements[k].value.trim();
     for(const [k,m] of [['ad','Eğitim adını girin.'],['konu','Eğitimin konusunu seçin.'],['hazirlayan','İçeriği hazırlayanı girin.'],['surum','İçerik sürümünü girin (ör. 1.0).']])if(!val(k)){err.textContent=m;form.elements[k].focus();return;}
@@ -2072,7 +2076,7 @@ const A={
   sertpdf:el=>sertPdf(el.dataset.eg,el.dataset.u),
   editsinav:el=>{const c=S.data.videoegitim.find(x=>x.id===el.dataset.id);if(c)openSinavForm(c);},
   vtab:el=>{S.ui.tab.video=el.dataset.k;render();},
-  newvideo:()=>openVideoForm(),editvideo:el=>openVideoForm(S.data.videoegitim.find(x=>x.id===el.dataset.id)),
+  newvideo:()=>openVideoForm(),addbolum:el=>openVideoForm(S.data.videoegitim.find(x=>x.id===el.dataset.id),true),editvideo:el=>openVideoForm(S.data.videoegitim.find(x=>x.id===el.dataset.id)),
   vnext:()=>{const st=S.vp;if(!st||!st.done)return;const nx=(st.c.videolar||[])[st.i+1];if(nx)location.hash=vHref(st.c.id,nx.id);else{const sm=sMeta(st.c.id);if(sm&&!sInfo(st.c.id).gecti){toast('Bölümler tamamlandı. Şimdi sınava girebilirsiniz.');location.hash=vHref(st.c.id,'sinav');}else{toast('Eğitimi tamamladınız.');location.hash='#/video';}}},
   vprev:()=>{const st=S.vp;const pv=st&&(st.c.videolar||[])[st.i-1];if(pv)location.hash=vHref(st.c.id,pv.id);},
   vreset:el=>{const p=S.data.videoilerleme.find(x=>x.id===el.dataset.id);if(!p)return;const c=S.data.videoegitim.find(x=>x.id===p.egitim);const det=`${nameOf(p.u)}: ${c?.ad||p.egitim}`;
