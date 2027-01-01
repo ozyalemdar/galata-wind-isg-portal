@@ -197,7 +197,7 @@ Secret'lar `wrangler deploy` ile silinmez. Zamanlamalar ve `PORTAL_URL` `wrangle
 ### Dosya yükleme (R2)
 
 - **Depo:** `wrangler.jsonc` içindeki `EGITIM` bağlantısı, `isg-egitim` adlı R2 deposudur. Depo herkese kapalı olmalıdır (r2.dev adresi ve özel alan adı kapalı); dosyaları Worker, yalnızca oturum açmış portal kullanıcılarına `/api/dosya/<anahtar>` ile sunar (Range destekli). Panel kurulumunda depo Worker'a `EGITIM` adıyla elle bağlanır.
-- **Yükleme (yalnızca İSG):** `.mp4` ve `.html`, dosya başına en fazla 95 MB (Cloudflare istek sınırı 100 MB). Sunucu dosyanın ilk baytlarını denetler, türü uymayanı siler. Form, `isg-egitim` mesajı içermeyen HTML dosyasını reddeder; böyle bir eğitim tamamlanamaz.
+- **Yükleme (yalnızca İSG):** `.mp4` ve `.html`, dosya başına en fazla 95 MB (Cloudflare istek sınırı 100 MB). Sunucu dosyanın ilk baytlarını denetler, türü uymayanı siler. `isg-egitim` mesajı içermeyen HTML dosyası **süreli bölüm** (`sureli: true`) olarak kaydedilir: dosya değiştirilmez, geçen süreyi sunucu sayar (20 sn'de bir bildirim; sekme gizliyken durur) ve bölümün süresi dolunca çalışan "Bölümü bitirdim" ile tamamlar. Portal bu dosyalarda içerideki soruların yapıldığını göremez.
 - **Güvenlik:** Yüklenen HTML, `sandbox allow-scripts` içeren bir CSP ile sunulur; adresi doğrudan açılsa bile portalın oturumuna ve API'sine erişemez.
 - **Silme:** Bölüm ya da eğitim silinince veya dosya değiştirilince eski dosya depodan **silinmez**; gerekirse R2 panosundan elle silinir.
 

@@ -568,7 +568,8 @@ function cleanCourse(rec, old) {
       const dosya = str(v.dosya, 300).trim();
       if (!validHtmlPath(dosya)) throw new HttpError(400, 'Etkileşimli bölüm için bir .html dosyası yükleyin ya da portalın /egitimler/ klasöründeki dosyanın yolunu girin. Dış adresler kabul edilmez.');
       if (sure < 1) throw new HttpError(400, 'Etkileşimli bölümün süresini girin.');
-      return { id, baslik: baslik || rec.ad, dosya, sure, aciklama, ...ek };
+      // sureli: dosya ilerleme bildirmez; bölüm, girilen süre kadar açık kalınca tamamlanabilir (postInteractive)
+      return { id, baslik: baslik || rec.ad, dosya, sure, aciklama, ...ek, ...(v.sureli === true ? { sureli: true } : {}) };
     }
     const url = str(v.url, 2000).trim();
     if (!validFilePath(url, 'mp4') && !/^https:\/\/[^\s"'<>]+$/i.test(url)) throw new HttpError(400, 'Video için bir MP4 dosyası yükleyin ya da https:// ile başlayan bağlantı girin.');
@@ -675,6 +676,7 @@ async function postVideo(env, u, body) {
 // portala bildirir; portal bunu /api/etkilesim ile buraya iletir. Kullanıcı oturumdan, saatler sunucudan alınır.
 // Kurallar: bir oturumda "basladi" ile "tamamlandi" arası 60 saniyeden kısaysa tamamlandı sayılmaz; tamamlanmış kayıt
 // sonraki açılışlarda geri düşmez (yüzde 100, bitiş ve deneme ilk tamamlamadaki gibi kalır).
+const SURE_ARA = 30, SURE_PAY = 3;   // süreli bölüm: iki bildirim arası en fazla sayılan saniye; tamamlamada tanınan pay
 const HTML_ITEM = 'etkilesim', HTML_MIN_S = 60;   // HTML_ITEM: tek dosyalık eski eğitimlerin bölüm kimliği
 const HTML_EVENTS = new Set(['hazir', 'basladi', 'ilerleme', 'tamamlandi', 'cikis']);
 // Yalnızca portalın kendi /egitimler/ yolu; dış adres, sorgu, "..", çift eğik çizgi ve boşluk kabul edilmez
@@ -713,8 +715,16 @@ async function postInteractive(env, u, body) {
   if (olay === 'cikis') ses.bit = nowIso;
 
   let yuzde = wasDone ? 100 : int(eo.yuzde, 0, 99);
+  // Süreli bölümde geçen süreyi sunucu sayar; sekme gizliyken bildirim gelmez ve ara en fazla SURE_ARA sayılır
+  const sureli = item.sureli === true;
+  let sn = Number(eo.sn) || 0;
+  if (sureli && !wasDone) {
+    if (ses.basladi && eo.son && olay !== 'hazir' && olay !== 'basladi') sn += Math.max(0, Math.min(SURE_ARA, (now - Date.parse(eo.son)) / 1000));
+    sn = Math.round(sn * 10) / 10;
+    yuzde = int(sn / item.sure * 100, 0, 99);
+  }
   let adim = eo.adim, toplam = eo.toplam, deneme = eo.deneme, uyari = '', tamamlandi = false;
-  if (!wasDone && olay === 'ilerleme') {
+  if (!wasDone && !sureli && olay === 'ilerleme') {
     yuzde = Math.max(yuzde, int(body.yuzde, 0, 99));   // 100 yalnızca sunucunun kabul ettiği tamamlamayla
     if (body.adim != null) adim = int(body.adim, 0, 1000);
     if (body.toplam != null) toplam = int(body.toplam, 0, 1000);
@@ -722,7 +732,8 @@ async function postInteractive(env, u, body) {
   if (!wasDone && olay === 'tamamlandi') {
     const gecen = ses.basladi ? (now - Date.parse(ses.basladi)) / 1000 : 0;
     if (!ses.basladi) uyari = 'Eğitimin başladığı kaydedilmediği için tamamlandı sayılmadı. Eğitimi baştan başlatın.';
-    else if (gecen < HTML_MIN_S) uyari = `Eğitim ${HTML_MIN_S} saniyeden kısa sürede bittiği için tamamlandı sayılmadı. Eğitimi baştan, adımları okuyarak tamamlayın.`;
+    else if (sureli && sn < item.sure - SURE_PAY) uyari = `Bölümü bitirmek için ${Math.ceil(item.sure - sn)} saniye daha eğitimde kalmanız gerekiyor.`;
+    else if (!sureli && gecen < HTML_MIN_S) uyari = `Eğitim ${HTML_MIN_S} saniyeden kısa sürede bittiği için tamamlandı sayılmadı. Eğitimi baştan, adımları okuyarak tamamlayın.`;
     else {
       tamam[item.id] = nowIso; yuzde = 100; tamamlandi = true;
       deneme = body.deneme == null ? undefined : int(body.deneme, 1, 99);
@@ -730,7 +741,7 @@ async function postInteractive(env, u, body) {
     }
   }
 
-  etk[item.id] = { yuzde, ...(adim != null ? { adim } : {}), ...(toplam != null ? { toplam } : {}), ...(deneme != null ? { deneme } : {}) };
+  etk[item.id] = { yuzde, ...(sureli ? { sn, son: nowIso } : {}), ...(adim != null ? { adim } : {}), ...(toplam != null ? { toplam } : {}), ...(deneme != null ? { deneme } : {}) };
   const rec = {
     u: u.username, ekip: u.ekip || '', egitim, tamam,
     aktif: tamamlandi ? nextActive(vids[idx + 1], now) : (old.aktif || null),
