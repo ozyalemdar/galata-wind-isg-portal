@@ -1402,6 +1402,23 @@ function upFile(f,onP){return new Promise((res,rej)=>{const x=new XMLHttpRequest
   x.upload.onprogress=e=>{if(e.lengthComputable)onP(Math.floor(e.loaded/e.total*100));};
   x.onload=()=>{let j=null;try{j=JSON.parse(x.responseText);}catch(e){}if(x.status===200&&j?.yol)res(j);else no(j?.error||'Dosya yüklenemedi. Sayfayı yenileyip tekrar deneyin.');};
   x.onerror=()=>no('Dosya yüklenemedi. Bağlantınızı kontrol edip tekrar deneyin.');x.send(f);});}
+/* HTML eğitiminin süresini tahmin eder: gömülü video/ses süresi + metnin okunma süresi (dakikada 130 kelime), 30 sn'ye yuvarlanır, en az 1 dk.
+   Metin hem sayfadan hem de betiklerdeki Türkçe cümlelerden sayılır. Sonuç öneridir; İSG değiştirebilir. */
+async function hSure(x){let vid=0,ses=0;
+  for(const m of x.matchAll(/(?:data:(audio|video)\/[\w.+-]+(?:;[\w=.,-]+)?;base64,)?([A-Za-z0-9+/]{2000,}={0,2})/g)){try{
+    const mp4=atob(m[2].slice(0,16)).slice(4,8)==='ftyp';if(!mp4&&m[1]!=='audio')continue;
+    const b=atob(m[2]);let sn=0;
+    if(mp4){const i=b.indexOf('mvhd')+4,n=(o,k)=>{let r=0;for(let j=0;j<k;j++)r=r*256+b.charCodeAt(i+o+j);return r;};
+      if(i>3){const v1=b.charCodeAt(i)===1,olcek=n(v1?20:12,4);sn=olcek?n(v1?24:16,v1?8:4)/olcek:0;}}
+    else if(b.length<30e6){const a=new Uint8Array(b.length);for(let j=0;j<a.length;j++)a[j]=b.charCodeAt(j);sn=(await new OfflineAudioContext(1,1,8000).decodeAudioData(a.buffer)).duration;}
+    if(!(sn>0&&sn<86400))continue;if(m[1]==='audio')ses+=sn;else vid+=sn;}catch(e){}}
+  const d=new DOMParser().parseFromString(x.replace(/[A-Za-z0-9+/]{2000,}={0,2}/g,''),'text/html'),kod=[...d.querySelectorAll('script')].map(s=>s.textContent).join('\n');
+  d.querySelectorAll('script,style,noscript,template').forEach(e=>e.remove());
+  const say=s=>(s.match(/[\p{L}\p{N}]+/gu)||[]).length;let kel=say(d.body?.textContent||'');
+  for(const m of kod.matchAll(/"((?:[^"\\\n]|\\.){8,})"|'((?:[^'\\\n]|\\.){8,})'|`((?:[^`\\]|\\.){8,})`/g)){const s=(m[1]||m[2]||m[3]).replace(/<[^>]*>|\$\{[^}]*\}/g,' ');if(/[çğıöşüÇĞİÖŞÜ]/.test(s)&&say(s)>=3)kel+=say(s);}
+  const medya=Math.round(Math.max(vid,ses)),oku=Math.round(kel/130*60);
+  return {sn:Math.max(60,Math.ceil((medya+oku)/30)*30),medya,oku,bos:medya+oku<15};}
+const hSureTxt=o=>o.bos?'Dosyada ölçülebilen video ya da metin bulunamadı. Eğitimi bir kez kendiniz yapıp süreyi girin.':`Otomatik tahmin: ${[o.medya?`video/ses ${fmtSure(o.medya)}`:'',o.oku?`okuma ${fmtSure(o.oku)}`:''].filter(Boolean).join(' + ')}. Gerekirse değiştirin.`;
 function hPlayerView(r,back){const it=r.vs[r.i],tek=r.vs.length===1;const ok=hValidPath(it.dosya||'');
   return `${ph(esc(r.c.ad),tek?`Etkileşimli eğitim${it.sure?`, yaklaşık ${fmtSure(it.sure)}`:''}`:`${r.i+1} / ${r.vs.length}. bölüm`,back)}
   <section class="panel"><div class="hbox">${ok?`<iframe id="vplayer" src="${esc(it.dosya)}" title="${esc(it.baslik||r.c.ad)}" sandbox="allow-scripts" allow="fullscreen; autoplay" allowfullscreen referrerpolicy="same-origin"></iframe>`:'<div id="vplayer" class="empty" style="color:#fff">Eğitim dosyası geçersiz. İSG departmanına bildirin.</div>'}</div>
@@ -1668,7 +1685,7 @@ function openVideoForm(rec,ekle){
   host.innerHTML=`<div class="modal-bg"></div><div class="modal" role="dialog" aria-modal="true" aria-labelledby="mTitle"><form novalidate><div class="dh"><h2 id="mTitle" style="flex:1">${rec?'Eğitimi düzenle':'Eğitim ekle'}</h2><button type="button" class="sbtn" style="color:var(--text)" data-a="closeModal" aria-label="Kapat">${ic('x')}</button></div>
   <div class="db">${rec?'':'<div class="note info">Eğitim önce taslak olarak kaydedilir. Sınavını eklediğinizde yayına girer ve çalışanlara görünür.</div>'}<div class="fgrid">${fieldHtml({k:'ad',t:'Eğitim adı (konu başlığı)',req:true,wide:true,ph:'ör. Elektrik Riski Eğitimi'},rec?.ad)}${fieldHtml({k:'konu',t:'Konu (Yönetmelik Ek-1)',type:'select',req:true,wide:true,options:EK1.map(x=>({v:x[0],t:konuTxt(x[0])}))},rec?.konu)}${fieldHtml({k:'hazirlayan',t:'İçeriği hazırlayan',req:true,ph:'Ad soyad, unvan',help:'Katılım belgesinde görünür.'},rec?.hazirlayan)}${fieldHtml({k:'surum',t:'İçerik sürümü',req:true,help:'İçerik değişince artırın (ör. 1.1).'},rec?rec.surum:'1.0')}${fieldHtml({k:'aciklama',t:'Açıklama',type:'textarea',rows:2,wide:true},rec?.aciklama)}${fieldHtml({k:'sira',t:'Listeleme sırası',type:'number',min:0,help:'Küçük sayı listede önce gösterilir.'},rec?.sira??'')}</div>
   <div class="sec">Bölümler (tamamlanma sırasıyla)</div>${rec&&!rec.taslak&&S.api?'<div class="note warn">Bu eğitim yayında. Yeni bölüm eklerseniz eğitimi bitirmiş çalışanlarda "Devam Ediyor" görünür ve yeni bölümü de tamamlamaları beklenir; geçtikleri sınav ve belgeleri geçerli kalır. Yeni bölümle ilgili soruları sınava ayrıca ekleyin.</div>':''}
-  <div class="note info"><b>Video:</b> MP4 dosyası yükleyin ya da YouTube bağlantısı girin ("Liste dışı" veya "Herkese açık", gömülmeye izinli). Süre otomatik okunur. <b>Etkileşimli bölüm:</b> .html dosyası yükleyin; süreyi elle girin. Dosya başına sınır 95 MB'tır. Yüklenen dosyaları yalnızca portala giriş yapanlar açabilir.</div>
+  <div class="note info"><b>Video:</b> MP4 dosyası yükleyin ya da YouTube bağlantısı girin ("Liste dışı" veya "Herkese açık", gömülmeye izinli). Süre otomatik okunur. <b>Etkileşimli bölüm:</b> .html dosyası yükleyin; süre, içindeki video ve metinden tahmin edilir, değiştirebilirsiniz. Dosya başına sınır 95 MB'tır. Yüklenen dosyaları yalnızca portala giriş yapanlar açabilir.</div>
   <ol class="vedit" id="vEdit"></ol><div class="btns"><button type="button" class="btn" data-v="addv">${ic('plus')}Video bölümü ekle</button><button type="button" class="btn" data-v="addh">${ic('plus')}Etkileşimli bölüm ekle</button></div>
   </div><div id="mErr" class="hint uperr" role="alert"></div>
   <div class="df"><button class="btn pri" type="submit">Kaydet</button><button class="btn" type="button" data-a="closeModal">Vazgeç</button>${rec?`<span class="grow" style="flex:1"></span><button class="btn danger" type="button" data-v="del">${ic('trash')}Eğitimi sil</button>`:''}</div></form></div>`;
@@ -1681,25 +1698,27 @@ function openVideoForm(rec,ekle){
     <div class="fld wide">${v.hata?`<div class="note warn" role="alert" id="vx-${i}" style="margin:0 0 8px"><b>${esc(v.hataAd)}</b> yüklenmedi. ${esc(v.hata)}</div>`:''}${v.yuk!=null?`<label>${v.html?'HTML dosyası':'Video dosyası'}</label><div class="upad">${esc(v.yukAd)}</div><div class="kact" role="status"><button type="button" class="btn sm" disabled>Yükleniyor:&nbsp;<b id="vy-${i}">%${v.yuk}</b></button></div>`
       :upPath(v.html?v.dosya:v.url,v.html?'html':'mp4')?`<label>${v.html?'HTML dosyası':'Video dosyası'}</label><div class="upad">${esc(v.dosyaAd||'Yüklenen dosya')}</div><div class="kact"><button type="button" class="btn sm upok" data-v="pick" data-i="${i}" title="Başka dosya seçmek için basın">${ic('check')}${v.html?'HTML dosyası yüklendi':'MP4 yüklendi'}</button><small class="hint">Değiştirmek için yeşil düğmeye basın.</small><button type="button" class="btn sm" data-v="unpick" data-i="${i}">${v.html?'Yol gir':'Bağlantı gir'}</button></div>${v.html&&v.sureli?'<div class="note info" style="margin:8px 0 0">Bu dosya ilerleme bildirmiyor; süreyi portal sayar. Çalışan, aşağıya yazdığınız süre kadar eğitimde kalınca "Bölümü bitirdim" düğmesi açılır.</div>':''}${v.html&&v.dis?'<div class="note warn" style="margin:8px 0 0">Dosya, içinde olmayan kaynaklar (internet bağlantısı, ayrı görsel/stil dosyası) ya da tarayıcı deposu kullanıyor olabilir; bunlar portalda çalışmaz. Kaydettikten sonra "Başla" ile açıp kontrol edin.</div>':''}`
       :`<label for="vu-${i}">${v.html?'HTML dosyası':'Video'} ${star}</label>${S.api?`<div class="kact" style="margin-bottom:6px"><button type="button" class="btn sm" data-v="pick" data-i="${i}">${ic('plus')}${v.html?'HTML dosyası yükle':'MP4 yükle'}</button><small class="hint">${v.html?'ya da /egitimler/ klasöründeki dosyanın yolu:':'ya da bağlantı:'}</small></div>`:''}${v.html?`<input id="vu-${i}" data-k="dosya" value="${esc(v.dosya)}" placeholder="/egitimler/elektrik-riski-bolum1.html" spellcheck="false" autocomplete="off">`:`<input id="vu-${i}" type="url" data-k="url" value="${esc(v.url)}" placeholder="https://www.youtube.com/watch?v=…">`}`}</div>
-    <div class="fld"><label for="vs-${i}">Süre (dk:sn)${v.html?' '+star:''}</label><input id="vs-${i}" data-k="sureTxt" value="${esc(v.sureTxt)}" placeholder="${v.html?'3:00':'otomatik'}"><small class="hint" id="vh-${i}"></small></div>
+    <div class="fld"><label for="vs-${i}">Süre (dk:sn)${v.html?' '+star:''}</label><input id="vs-${i}" data-k="sureTxt" value="${esc(v.sureTxt)}" placeholder="${v.html&&!S.api?'dk:sn':'otomatik'}"><small class="hint" id="vh-${i}">${v.html?esc(v.sureNot||(v.sureli?'Çalışanın eğitimde kalacağı en az süre.':'')):''}</small>${v.html&&hValidPath(v.dosya)?`<button type="button" class="btn sm" data-v="sure" data-i="${i}" style="margin-top:6px">Süreyi hesapla</button>`:''}</div>
     <div class="fld"><label for="va-${i}">Kısa açıklama</label><input id="va-${i}" data-k="aciklama" value="${esc(v.aciklama||'')}"></div></div></li>`).join('')||'<li class="hint">Henüz bölüm yok. Aşağıdan video ya da etkileşimli bölüm ekleyin.</li>';};
   const probe=async i=>{const v=vids[i],h=host.querySelector('#vh-'+i);if(!/^https:\/\//i.test(v.url)&&!upPath(v.url,'mp4'))return 0;if(h)h.textContent='Süre okunuyor…';
     const d=await vProbe(v.url);const h2=host.querySelector('#vh-'+i);
     if(d){v.sureTxt=fmtSure(d);const s=host.querySelector('#vs-'+i);if(s&&vids[i]===v)s.value=v.sureTxt;if(h2)h2.textContent='';}
     else if(h2)h2.textContent='Video açılamadı. Bağlantıyı kontrol edin ya da süreyi elle girin.';return d;};
   // Girdi sayfaya eklenir; eklenmezse bazı tarayıcılar seçimi bildirmeden siler
+  // Elle yazılmış süre korunur; yalnızca boş ya da önceki tahmin olan değer yenilenir
+  const sureYaz=(v,o,zorla)=>{v.sureNot=hSureTxt(o);if(!o.bos&&(zorla||!v.sureTxt||v.sureTxt===v.sureOto))v.sureTxt=v.sureOto=fmtSure(o.sn);};
   const pick=v=>{host.querySelector('#vFile')?.remove();const inp=document.createElement('input');inp.type='file';inp.id='vFile';inp.hidden=true;inp.accept=v.html?'.html':'.mp4,video/mp4';inp.onchange=()=>{const f=inp.files[0];inp.remove();if(f)take(v,f);};form.appendChild(inp);inp.click();};
   const take=async(v,f)=>{err.textContent='';const ext=v.html?'html':'mp4';
     const red=m=>{sync();v.hata=m;v.hataAd=f.name;v.yuk=null;if(!vids.includes(v)||!host.isConnected)return;draw();host.querySelector('#vx-'+vids.indexOf(v))?.scrollIntoView({block:'center'});};
     if(!f.name.toLowerCase().endsWith('.'+ext)){red(`.${ext} uzantılı bir dosya seçin.`);return;}
     if(f.size>95e6){red(`Dosya 95 MB'tan büyük (${(f.size/1e6).toFixed(0)} MB).`);return;}
     // İlerleme bildirmeyen HTML süreye göre tamamlanır; dış dosya ve tarayıcı deposu yalıtılmış çerçevede çalışmaz
-    let sureli=false,dis=false;if(v.html){const x=await f.text();sureli=!x.includes('isg-egitim');
+    let sureli=false,dis=false,tah=null;if(v.html){const x=await f.text();tah=await hSure(x).catch(()=>null);sureli=!x.includes('isg-egitim');
       dis=/<(script|img|video|audio|source|iframe)\b[^>]*\ssrc\s*=\s*["']?(?!data:|blob:|#|["'\s>])|<link\b[^>]*stylesheet|@import|\b(local|session)Storage\b/i.test(x);}
     v.hata='';
     sync();v.yuk=0;v.yukAd=f.name;draw();
     try{const j=await upFile(f,y=>{v.yuk=y;const el=host.querySelector('#vy-'+vids.indexOf(v));if(el)el.textContent='%'+y;});
-      sync();v[v.html?'dosya':'url']=j.yol;v.dosyaAd=f.name;v.sureli=sureli;v.dis=dis;if(!v.html)v.sureTxt='';if(!v.baslik)v.baslik=f.name.replace(/\.[^.]+$/,'').replace(/[_-]+/g,' ');}
+      sync();v[v.html?'dosya':'url']=j.yol;v.dosyaAd=f.name;v.sureli=sureli;v.dis=dis;if(!v.html)v.sureTxt='';else if(tah)sureYaz(v,tah);if(!v.baslik)v.baslik=f.name.replace(/\.[^.]+$/,'').replace(/[_-]+/g,' ');}
     catch(ex){red(errMsg(ex));return;}
     v.yuk=null;if(!vids.includes(v)||!host.isConnected)return;draw();if(!v.html&&upPath(v.url,'mp4')&&!v.sureTxt)probe(vids.indexOf(v));};
   draw();
@@ -1708,6 +1727,8 @@ function openVideoForm(rec,ekle){
   host.addEventListener('click',e=>{const b=e.target.closest('[data-v]');if(!b)return;sync();const i=+b.dataset.i;
     if(b.dataset.v==='addv'||b.dataset.v==='addh'){vids.push(blank(b.dataset.v==='addh'));draw();host.querySelector(`#vb-${vids.length-1}`)?.focus();}
     else if(b.dataset.v==='pick')pick(vids[i]);
+    else if(b.dataset.v==='sure'){const v=vids[i];b.disabled=true;b.textContent='Hesaplanıyor…';
+      fetch(v.dosya,{credentials:'same-origin'}).then(r=>r.ok?r.text():Promise.reject()).then(hSure).then(o=>{sync();sureYaz(v,o,true);},()=>{sync();v.sureNot='Dosya okunamadı. Yolu kontrol edin ya da süreyi elle girin.';}).then(()=>{if(host.isConnected)draw();});}
     else if(b.dataset.v==='unpick'){const v=vids[i];v[v.html?'dosya':'url']='';v.dosyaAd='';v.hata='';v.sureli=v.dis=false;if(!v.html)v.sureTxt='';draw();host.querySelector('#vu-'+i)?.focus();}
     else if(b.dataset.v==='rm'){vids.splice(i,1);draw();}
     else if(b.dataset.v==='up'&&i>0){[vids[i-1],vids[i]]=[vids[i],vids[i-1]];draw();}
