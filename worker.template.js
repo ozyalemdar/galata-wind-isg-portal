@@ -561,17 +561,18 @@ function cleanCourse(rec, old) {
     seen.add(id);
     const html = isHtmlItem(v);
     if (eski.has(id) && eski.get(id) !== html) throw new HttpError(400, 'Bölümün türü değiştirilemez; bölümü kaldırıp yenisini ekleyin.');
-    const baslik = str(v.baslik, 200).trim(), aciklama = str(v.aciklama, 1000);
+    const baslik = str(v.baslik, 200).trim(), aciklama = str(v.aciklama, 1000), dosyaAd = str(v.dosyaAd, 200).trim();
+    const ek = dosyaAd ? { dosyaAd } : {};
     const sure = Math.max(0, Math.min(86400, Math.round(Number(v.sure) || 0)));
     if (html) {
       const dosya = str(v.dosya, 300).trim();
-      if (!validHtmlPath(dosya)) throw new HttpError(400, 'Dosya yolu portalın /egitimler/ klasöründe bir .html dosyası olmalı (ör. /egitimler/elektrik-riski-bolum1.html). Dış adresler kabul edilmez.');
+      if (!validHtmlPath(dosya)) throw new HttpError(400, 'Etkileşimli bölüm için bir .html dosyası yükleyin ya da portalın /egitimler/ klasöründeki dosyanın yolunu girin. Dış adresler kabul edilmez.');
       if (sure < 1) throw new HttpError(400, 'Etkileşimli bölümün süresini girin.');
-      return { id, baslik: baslik || rec.ad, dosya, sure, aciklama };
+      return { id, baslik: baslik || rec.ad, dosya, sure, aciklama, ...ek };
     }
     const url = str(v.url, 2000).trim();
-    if (!/^https:\/\/[^\s"'<>]+$/i.test(url)) throw new HttpError(400, 'Video bağlantısı https:// ile başlamalı.');
-    return { id, baslik: baslik || 'Video', url, sure, aciklama };
+    if (!validFilePath(url, 'mp4') && !/^https:\/\/[^\s"'<>]+$/i.test(url)) throw new HttpError(400, 'Video için bir MP4 dosyası yükleyin ya da https:// ile başlayan bağlantı girin.');
+    return { id, baslik: baslik || 'Video', url, sure, aciklama, ...ek };
   });
   // tur yalnızca özet bilgidir, bölümlerden türetilir
   const h = rec.videolar.filter(isHtmlItem).length;
@@ -678,7 +679,10 @@ const HTML_ITEM = 'etkilesim', HTML_MIN_S = 60;   // HTML_ITEM: tek dosyalık es
 const HTML_EVENTS = new Set(['hazir', 'basladi', 'ilerleme', 'tamamlandi', 'cikis']);
 // Yalnızca portalın kendi /egitimler/ yolu; dış adres, sorgu, "..", çift eğik çizgi ve boşluk kabul edilmez
 const HTML_PATH_RE = /^\/egitimler\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.html$/;
-const validHtmlPath = p => HTML_PATH_RE.test(p) && !p.includes('..');
+// Formdan yüklenen dosyalar R2 deposundadır ve yalnızca oturum açmış kullanıcılara /api/dosya/<anahtar> ile sunulur
+const FILE_KEY_RE = /^[0-9a-f-]{36}\.(mp4|html)$/, FILE_PATH = '/api/dosya/';
+const validFilePath = (p, ext) => p.startsWith(FILE_PATH) && FILE_KEY_RE.test(p.slice(FILE_PATH.length)) && p.endsWith('.' + ext);
+const validHtmlPath = p => (HTML_PATH_RE.test(p) && !p.includes('..')) || validFilePath(p, 'html');
 
 async function postInteractive(env, u, body) {
   const egitim = str(body && body.egitim, 120), olay = str(body && body.olay, 20), sid = str(body && body.oturum, 40);
@@ -742,6 +746,57 @@ async function postInteractive(env, u, body) {
   if (tamamlandi) await writeAudit(env, { u: u.username, islem: 'Etkileşimli bölüm tamamlandı', coll: VIDEO_PROG, kayit: id, detay: str(`${course.ad}: ${item.baslik}${deneme ? ', ' + deneme + '. denemede' : ''}`, 160) });
   else if (uyari) await writeAudit(env, { u: u.username, islem: 'Tamamlama reddedildi', coll: VIDEO_PROG, kayit: id, detay: str(`${course.ad}: ${ses.basladi ? Math.floor((now - Date.parse(ses.basladi)) / 1000) + ' sn' : 'başlama kaydı yok'}`, 160) });
   return json({ ok: true, id, data: rec, tamamlandi, ...(uyari ? { uyari } : {}) });
+}
+
+/* ---------------- eğitim dosyaları (R2) ---------------- */
+// Yükleme yalnızca İSG'ye açıktır. Dosya belleğe alınmadan depoya akıtılır; ardından ilk baytlarına bakılır, türü uymayan silinir.
+const FILE_MAX = 95e6;   // Cloudflare istek sınırı 100 MB
+const FILE_TYPES = { mp4: 'video/mp4', html: 'text/html; charset=utf-8' };
+// Yüklenen HTML'de "sandbox" zorunludur: dosya adresi doğrudan açılsa bile portalın oturumuna ve API'sine erişemez
+const FILE_HTML_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob: data:; font-src data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+async function putFile(req, env, u, url) {
+  if (u.rol !== 'isg') deny('Eğitim dosyasını yalnızca İSG departmanı yükleyebilir.');
+  if (!env.EGITIM) throw new HttpError(503, 'Dosya deposu (R2) bağlı değil.');
+  const ad = str(url.searchParams.get('ad'), 200).trim(), ext = (/\.(mp4|html)$/i.exec(ad) || [])[1]?.toLowerCase();
+  if (!ext) throw new HttpError(400, 'Yalnızca .mp4 ve .html dosyaları yüklenebilir.');
+  const boyut = Number(req.headers.get('Content-Length'));
+  if (!boyut || !req.body) throw new HttpError(400, 'Dosya boş.');
+  if (boyut > FILE_MAX) throw new HttpError(413, 'Dosya en fazla 95 MB olabilir.');
+  const key = `${crypto.randomUUID()}.${ext}`;
+  await env.EGITIM.put(key, req.body, { httpMetadata: { contentType: FILE_TYPES[ext] }, customMetadata: { ad: encodeURIComponent(ad), yukleyen: encodeURIComponent(u.username) } });
+  const bas = await env.EGITIM.get(key, { range: { offset: 0, length: Math.min(boyut, 1024) } });
+  const ilk = bas ? new TextDecoder().decode(await bas.arrayBuffer()) : '';
+  if (ext === 'mp4' ? ilk.slice(4, 8) !== 'ftyp' : !/<!doctype html|<html[\s>]/i.test(ilk)) {
+    await env.EGITIM.delete(key);
+    throw new HttpError(400, ext === 'mp4' ? 'Dosya geçerli bir MP4 videosu değil.' : 'Dosya geçerli bir HTML eğitimi değil.');
+  }
+  await writeAudit(env, { u: u.username, islem: 'Eğitim dosyası yüklendi', coll: VIDEO_COURSE, kayit: key, detay: str(`${ad} (${(boyut / 1e6).toFixed(1)} MB)`, 160) });
+  return json({ ok: true, yol: FILE_PATH + key, ad, boyut });
+}
+// Video oynatıcıları dosyayı parça parça ister (Range); ileri/geri sarma ve kaldığı yerden devam buna bağlıdır
+async function getFile(req, env, key) {
+  if (!env.EGITIM) throw new HttpError(503, 'Dosya deposu (R2) bağlı değil.');
+  const head = FILE_KEY_RE.test(key) ? await env.EGITIM.head(key) : null;
+  if (!head) throw new HttpError(404, 'Dosya bulunamadı.');
+  const html = key.endsWith('.html'), size = head.size;
+  const h = {
+    'Content-Type': FILE_TYPES[html ? 'html' : 'mp4'], 'Accept-Ranges': 'bytes', ETag: head.httpEtag,
+    'Cache-Control': 'private, max-age=3600', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin',
+    'X-Frame-Options': 'SAMEORIGIN', 'Content-Security-Policy': html ? FILE_HTML_CSP : "default-src 'none'; media-src 'self'; sandbox",
+  };
+  let status = 200, bas = 0, son = size - 1;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('Range') || '');
+  if (m && (m[1] || m[2])) {
+    if (m[1]) { bas = Number(m[1]); if (m[2]) son = Math.min(son, Number(m[2])); }
+    else bas = Math.max(0, size - Number(m[2]));
+    if (bas > son || bas >= size) return new Response(null, { status: 416, headers: { ...h, 'Content-Range': `bytes */${size}` } });
+    status = 206; h['Content-Range'] = `bytes ${bas}-${son}/${size}`;
+  }
+  h['Content-Length'] = String(son - bas + 1);
+  if (req.method === 'HEAD') return new Response(null, { status, headers: h });
+  const obj = await env.EGITIM.get(key, { range: { offset: bas, length: son - bas + 1 } });
+  if (!obj) throw new HttpError(404, 'Dosya bulunamadı.');
+  return new Response(obj.body, { status, headers: h });
 }
 
 /* ---------------- videoda etkileşim noktaları (aralıklı soru / bilgi pencereleri) ---------------- */
@@ -1224,6 +1279,8 @@ async function handleApi(req, env, url) {
   if (p[1] === 'ypdurum' && p.length === 2 && req.method === 'GET') return ypDurum(env, u);
   if (p[1] === 'video' && p.length === 2 && req.method === 'POST') return postVideo(env, u, await readBody(req));
   if (p[1] === 'video' && p.length === 3 && p[2] === 'nokta' && req.method === 'POST') return postPoint(env, u, await readBody(req));
+  if (p[1] === 'dosya' && p.length === 2 && req.method === 'PUT') return putFile(req, env, u, url);
+  if (p[1] === 'dosya' && p.length === 3 && (req.method === 'GET' || req.method === 'HEAD')) return getFile(req, env, p[2]);
   if (p[1] === 'etkilesim' && p.length === 2 && req.method === 'POST') return postInteractive(env, u, await readBody(req));
   if (p[1] === 'nokta' && p.length >= 3) {
     const eg = p[2];

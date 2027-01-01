@@ -22,6 +22,11 @@
     { "binding": "DB", "database_name": "isg-portal-pilot", "database_id": "1eb48b61-7193-4cb5-9618-07d2a38f02b4" }
   ],
 
+  // Formdan yüklenen eğitim dosyaları (MP4, HTML); depo herkese kapalıdır, dosyaları Worker sunar
+  "r2_buckets": [
+    { "binding": "EGITIM", "bucket_name": "isg-egitim" }
+  ],
+
   "vars": {
     // Zero Trust > Settings > Custom Pages bölümündeki takım alan adı
     "TEAM_DOMAIN": "green-firefly-c395.cloudflareaccess.com",
