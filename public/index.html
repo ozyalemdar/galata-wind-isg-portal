@@ -1714,7 +1714,7 @@ function openVideoForm(rec,ekle){
     if(f.size>95e6){red(`Dosya 95 MB'tan büyük (${(f.size/1e6).toFixed(0)} MB).`);return;}
     // İlerleme bildirmeyen HTML süreye göre tamamlanır; dış dosya ve tarayıcı deposu yalıtılmış çerçevede çalışmaz
     let sureli=false,dis=false,tah=null;if(v.html){const x=await f.text();tah=await hSure(x).catch(()=>null);sureli=!x.includes('isg-egitim');
-      dis=/<(script|img|video|audio|source|iframe)\b[^>]*\ssrc\s*=\s*["']?(?!data:|blob:|#|["'\s>])|<link\b[^>]*stylesheet|@import|\b(local|session)Storage\b/i.test(x);}
+      dis=/<(script|img|video|audio|source|iframe)\b[^>]*\ssrc\s*=\s*["']?(?!data:|blob:|#|\$\{|["'\s>])|<link\b[^>]*stylesheet|@import|\b(local|session)Storage\b/i.test(x);}
     v.hata='';
     sync();v.yuk=0;v.yukAd=f.name;draw();
     try{const j=await upFile(f,y=>{v.yuk=y;const el=host.querySelector('#vy-'+vids.indexOf(v));if(el)el.textContent='%'+y;});
